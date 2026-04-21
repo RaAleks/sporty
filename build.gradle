@@ -1,0 +1,51 @@
+plugins {
+    id 'java'
+    id 'org.springframework.boot' version '3.2.5'
+    id 'io.spring.dependency-management' version '1.1.5'
+}
+
+group = 'com.sporty'
+version = '1.0.0'
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(21)
+    }
+}
+
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    implementation 'org.springframework.boot:spring-boot-starter-web'
+    implementation 'org.springframework.boot:spring-boot-starter-actuator'
+    implementation 'org.springframework.boot:spring-boot-starter-validation'
+    implementation 'org.springframework.boot:spring-boot-starter-aop'
+
+    // RocketMQ — Sporty Group's primary message broker
+    implementation 'org.apache.rocketmq:rocketmq-spring-boot-starter:2.3.0'
+
+    // Resilience4j: Circuit Breaker + Retry for external API calls
+    implementation 'io.github.resilience4j:resilience4j-spring-boot3:2.2.0'
+
+    // Swagger / OpenAPI UI
+    implementation 'org.springdoc:springdoc-openapi-starter-webmvc-ui:2.5.0'
+
+    // Spring Security — API Key authentication (toggled via security.api-key.enabled)
+    implementation 'org.springframework.boot:spring-boot-starter-security'
+
+    // Testing
+    testImplementation 'org.springframework.boot:spring-boot-starter-test'
+    testImplementation 'org.springframework.security:spring-security-test'
+    testImplementation 'org.wiremock:wiremock-standalone:3.5.4'
+    testImplementation 'org.testcontainers:junit-jupiter:1.19.8'
+    testImplementation 'org.testcontainers:testcontainers:1.19.8'
+    // Awaitility is included transitively via spring-boot-starter-test,
+    // declared explicitly for clarity
+    testImplementation 'org.awaitility:awaitility:4.2.1'
+}
+
+test {
+    useJUnitPlatform()
+}

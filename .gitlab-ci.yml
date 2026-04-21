@@ -1,0 +1,168 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Sports Event Tracker — GitLab CI/CD
+#
+# Branch strategy:
+#   dev     → build + test + Docker image tagged dev-<sha> / dev-latest
+#   release → build + test + Docker image tagged <version> / latest
+#             + GitLab Release created automatically
+# ─────────────────────────────────────────────────────────────────────────────
+
+stages:
+  - build
+  - test
+  - package
+  - release
+
+# ── Global variables ──────────────────────────────────────────────────────────
+variables:
+  GRADLE_OPTS: >-
+    -Dorg.gradle.daemon=false
+    -Dorg.gradle.caching=true
+  DOCKER_IMAGE: $CI_REGISTRY_IMAGE
+  DOCKER_DRIVER: overlay2
+
+# ── Gradle dependency cache ───────────────────────────────────────────────────
+# Key per branch so dev and release don't share a potentially stale cache.
+.gradle-cache: &gradle-cache
+  cache:
+    key: "gradle-$CI_COMMIT_REF_SLUG"
+    paths:
+      - .gradle/
+      - build/
+
+# ── Reusable Java image ───────────────────────────────────────────────────────
+.java-base: &java-base
+  image: eclipse-temurin:21-jdk-alpine
+  <<: *gradle-cache
+  before_script:
+    - chmod +x ./gradlew
+
+# ─────────────────────────────────────────────────────────────────────────────
+# STAGE: build
+# ─────────────────────────────────────────────────────────────────────────────
+compile:
+  <<: *java-base
+  stage: build
+  rules:
+    - if: $CI_COMMIT_BRANCH == "dev"
+    - if: $CI_COMMIT_BRANCH == "release"
+  script:
+    - ./gradlew bootJar -x test --stacktrace
+  artifacts:
+    name: "$CI_PROJECT_NAME-$CI_COMMIT_SHORT_SHA"
+    paths:
+      - build/libs/*.jar
+    expire_in: 1 hour
+
+# ─────────────────────────────────────────────────────────────────────────────
+# STAGE: test
+# ─────────────────────────────────────────────────────────────────────────────
+unit-tests:
+  <<: *java-base
+  stage: test
+  rules:
+    - if: $CI_COMMIT_BRANCH == "dev"
+    - if: $CI_COMMIT_BRANCH == "release"
+  script:
+    - ./gradlew test --stacktrace
+  artifacts:
+    when: always
+    # JUnit report displayed natively in GitLab MR / pipeline UI
+    reports:
+      junit: build/test-results/test/*.xml
+    paths:
+      - build/reports/tests/test/
+    expire_in: 7 days
+
+# ─────────────────────────────────────────────────────────────────────────────
+# STAGE: package  (Docker build & push)
+# ─────────────────────────────────────────────────────────────────────────────
+
+# ── dev branch: tag as dev-<sha> and dev-latest ───────────────────────────────
+docker:dev:
+  stage: package
+  image: docker:24
+  services:
+    - docker:24-dind
+  needs:
+    - compile
+    - unit-tests
+  rules:
+    - if: $CI_COMMIT_BRANCH == "dev"
+  before_script:
+    - docker login -u "$CI_REGISTRY_USER" -p "$CI_REGISTRY_PASSWORD" "$CI_REGISTRY"
+  script:
+    - |
+      TAG_SHA="$DOCKER_IMAGE:dev-$CI_COMMIT_SHORT_SHA"
+      TAG_LATEST="$DOCKER_IMAGE:dev-latest"
+      docker build -t "$TAG_SHA" .
+      docker tag  "$TAG_SHA" "$TAG_LATEST"
+      docker push "$TAG_SHA"
+      docker push "$TAG_LATEST"
+      echo "IMAGE_TAG=$TAG_SHA" >> build.env
+  artifacts:
+    reports:
+      dotenv: build.env
+
+# ── release branch: tag as <version> and latest ──────────────────────────────
+docker:release:
+  stage: package
+  image: docker:24
+  services:
+    - docker:24-dind
+  needs:
+    - compile
+    - unit-tests
+  rules:
+    - if: $CI_COMMIT_BRANCH == "release"
+  before_script:
+    - docker login -u "$CI_REGISTRY_USER" -p "$CI_REGISTRY_PASSWORD" "$CI_REGISTRY"
+    - apk add --no-cache openjdk21-jre-headless # for ./gradlew properties
+  script:
+    - |
+      # Extract version from build.gradle (e.g. version = '1.0.0')
+      APP_VERSION=$(./gradlew properties -q | grep "^version:" | awk '{print $2}' | tr -d '[:space:]')
+      echo "Building release image version: $APP_VERSION"
+
+      TAG_VERSION="$DOCKER_IMAGE:$APP_VERSION"
+      TAG_LATEST="$DOCKER_IMAGE:latest"
+
+      docker build -t "$TAG_VERSION" .
+      docker tag  "$TAG_VERSION" "$TAG_LATEST"
+      docker push "$TAG_VERSION"
+      docker push "$TAG_LATEST"
+
+      echo "IMAGE_TAG=$TAG_VERSION"   >> build.env
+      echo "APP_VERSION=$APP_VERSION" >> build.env
+  artifacts:
+    reports:
+      dotenv: build.env
+
+# ─────────────────────────────────────────────────────────────────────────────
+# STAGE: release  (GitLab Release — only on release branch)
+# Creates a GitLab Release entry with changelog and image reference.
+# ─────────────────────────────────────────────────────────────────────────────
+gitlab-release:
+  stage: release
+  image: registry.gitlab.com/gitlab-org/release-cli:latest
+  needs:
+    - job: docker:release
+      artifacts: true
+  rules:
+    - if: $CI_COMMIT_BRANCH == "release"
+  script:
+    - echo "Creating GitLab Release for version $APP_VERSION"
+  release:
+    name: "Release $APP_VERSION"
+    tag_name: "v$APP_VERSION"
+    description: |
+      ## Sports Event Tracker $APP_VERSION
+
+      ### Docker image
+      ```
+      docker pull $IMAGE_TAG
+      ```
+
+      ### Changelog
+      See commit history for details.
+    ref: $CI_COMMIT_SHA

@@ -1,0 +1,84 @@
+spring:
+  application:
+    name: sports-event-tracker
+
+server:
+  port: 8080
+
+# ── RocketMQ ─────────────────────────────────────────────────────────────────
+rocketmq:
+  name-server: ${ROCKETMQ_NAME_SERVER:localhost:9876}
+  producer:
+    group: sports-event-producer-group
+    send-message-timeout: 3000
+    retry-times-when-send-failed: 2
+
+# ── External Score API ───────────────────────────────────────────────────────
+# Default points to the built-in mock for easy local/demo use.
+# Override with the real upstream URL in production.
+external-api:
+  base-url: ${EXTERNAL_API_BASE_URL:http://localhost:8080/mock-api/scores}
+
+# ── Security ─────────────────────────────────────────────────────────────────
+# Toggle at startup:
+#   SECURITY_ENABLED=true  API_SECRET_KEY=your-secret  ./gradlew bootRun
+# Or in docker-compose:
+#   environment:
+#     SECURITY_ENABLED: "true"
+#     API_SECRET_KEY: "super-secret-key"
+security:
+  api-key:
+    enabled: ${SECURITY_ENABLED:false}
+    header: X-API-Key
+    value: ${API_SECRET_KEY:changeme-replace-in-production}
+
+# ── Resilience4j ─────────────────────────────────────────────────────────────
+resilience4j:
+  circuitbreaker:
+    instances:
+      externalApi:
+        sliding-window-size: 10
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 30s
+        permitted-number-of-calls-in-half-open-state: 3
+        register-health-indicator: true
+  retry:
+    instances:
+      externalApi:
+        max-attempts: 3
+        wait-duration: 1s
+        retry-exceptions:
+          - org.springframework.web.client.RestClientException
+          - com.sporty.eventtracker.exception.ExternalApiException
+      messagePublisher:
+        max-attempts: 3
+        wait-duration: 500ms
+  rate-limiter:
+    instances:
+      eventsApi:
+        limit-for-period: 100      # max requests per window
+        limit-refresh-period: 1s   # window size
+        timeout-duration: 0s       # fail immediately if limit exceeded (no waiting)
+
+# ── Actuator ─────────────────────────────────────────────────────────────────
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,circuitbreakers
+  endpoint:
+    health:
+      show-details: always
+
+# ── OpenAPI / Swagger ────────────────────────────────────────────────────────
+springdoc:
+  api-docs:
+    path: /api-docs
+  swagger-ui:
+    path: /swagger-ui.html
+
+# ── Logging ──────────────────────────────────────────────────────────────────
+logging:
+  level:
+    com.sporty.eventtracker: DEBUG
+    org.apache.rocketmq: WARN
